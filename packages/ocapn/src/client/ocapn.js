@@ -529,8 +529,11 @@ const makeBootstrapObject = (
      */
     'deposit-gift': (giftId, gift) => {
       const passStyle = ocapnPassStyleOf(gift);
-      if (passStyle !== 'remotable') {
-        throw Error(`${label}: Bootstrap deposit-gift: Gift must be remotable`);
+      // A gift may be any reference, including the promise for a pending answer.
+      if (passStyle !== 'remotable' && passStyle !== 'promise') {
+        throw Error(
+          `${label}: Bootstrap deposit-gift: Gift must be remotable or a promise`,
+        );
       }
       const { isLocal } = referenceKit.getInfoForVal(gift);
       if (!isLocal) {

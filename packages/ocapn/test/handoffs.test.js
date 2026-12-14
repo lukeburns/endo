@@ -3,6 +3,7 @@
 import harden from '@endo/harden';
 import { E } from '@endo/eventual-send';
 import { Far } from '@endo/marshal';
+import { makePromiseKit } from '@endo/promise-kit';
 import { testWithErrorUnwrapping, makeTestClient } from './_util.js';
 import { encodeSwissnum, locationToLocationId } from '../src/client/util.js';
 import {
@@ -534,5 +535,62 @@ testWithErrorUnwrapping(
     t.truthy(clientCSessionForB, 'C has a session for B after handoff');
 
     shutdownAll();
+  },
+);
+
+testWithErrorUnwrapping(
+  'handoff of pending answer settles with the answer',
+  async t => {
+    const testObjectTable = new Map();
+    const { promise: gate, resolve: openGate } = makePromiseKit();
+
+    testObjectTable.set(
+      'ObjMaker',
+      Far('ObjMaker', {
+        makeObj: async id => {
+          await gate;
+          return Far('LocalObj', { getId: () => id });
+        },
+        failToMakeObj: async () => {
+          await gate;
+          throw Error('no object for you');
+        },
+      }),
+    );
+    testObjectTable.set(
+      'ObjUser',
+      Far('ObjUser', {
+        useObj: obj => E(obj).getId(),
+      }),
+    );
+
+    const { bootstrapB, bootstrapC, shutdownAll } = await makeTestClientTrio({
+      makeDefaultSwissnumTable: () => testObjectTable,
+    });
+
+    try {
+      const objMakerB = await E(bootstrapB).fetch(encodeSwissnum('ObjMaker'));
+      const objUserC = await E(bootstrapC).fetch(encodeSwissnum('ObjUser'));
+
+      // A hands off B's answers to C while they are still pending.
+      const fulfilledUse = E(objUserC).useObj(E(objMakerB).makeObj('pending'));
+      const rejectedAnswer = E(objMakerB).failToMakeObj();
+      rejectedAnswer.catch(() => {}); // A handles its own copy.
+      const rejectedUse = E(objUserC).useObj(rejectedAnswer);
+      // Both calls are made before B can answer.
+      openGate(undefined);
+
+      const timeout = new Promise(resolve => {
+        setTimeout(resolve, 5000, 'handoff never settled');
+      });
+      const [fulfilled, rejected] = await Promise.all([
+        Promise.race([fulfilledUse, timeout]),
+        Promise.race([rejectedUse.catch(error => error.message), timeout]),
+      ]);
+      t.is(fulfilled, 'pending');
+      t.is(rejected, 'no object for you');
+    } finally {
+      shutdownAll();
+    }
   },
 );
